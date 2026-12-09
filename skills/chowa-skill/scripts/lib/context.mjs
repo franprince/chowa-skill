@@ -27,16 +27,6 @@ const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', 
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /**
- * Commands that run another command. Their own flags vary too much to parse,
- * so the program is searched for anywhere after them — the looser rule that
- * used to apply to every command, kept only where it is needed.
- */
-const WRAPPERS = new Set([
-  'sudo', 'doas', 'env', 'command', 'builtin', 'exec', 'eval', 'time',
-  'timeout', 'nohup', 'nice', 'ionice', 'stdbuf', 'xargs', 'caffeinate',
-]);
-
-/**
  * `git`'s own flags that consume the following token as a value. These have
  * to be recognized *before* the generic "skip anything starting with `-`"
  * rule, or the value is mistaken for the subcommand: `git -C /repo push`
@@ -114,7 +104,7 @@ function programIndex(list, name) {
   if (list.length === 0) return -1;
   const program = basename(list[0]).replace(/^\\/, '');
   if (program === name) return 0;
-  if (TAKES_TEXT.has(program) && !WRAPPERS.has(program)) return -1;
+  if (TAKES_TEXT.has(program)) return -1;
   return list.findIndex((word, index) => index > 0 && basename(word) === name);
 }
 
@@ -187,7 +177,17 @@ function withoutPrefix(tokens) {
 function switchTarget(subcommand, args) {
   const creates = CREATES_BRANCH[subcommand];
   for (let i = 0; i < args.length; i += 1) {
-    if (creates.has(args[i])) return args[i + 1] ? { name: args[i + 1], certain: true } : null;
+    const arg = args[i];
+    if (creates.has(arg)) return args[i + 1] ? { name: args[i + 1], certain: true } : null;
+    for (const flag of creates) {
+      if (flag.startsWith('--') && arg.startsWith(`${flag}=`)) {
+        const name = arg.slice(flag.length + 1);
+        return name ? { name, certain: true } : null;
+      }
+      if (!flag.startsWith('--') && arg.startsWith(flag) && arg.length > flag.length) {
+        return { name: arg.slice(flag.length), certain: true };
+      }
+    }
   }
 
   if (subcommand === 'checkout' && args.includes('--')) return null;
@@ -231,6 +231,9 @@ export function walkCommands(command, cwd) {
   const steps = [];
 
   const move = (directory) => {
+    // Moving to another directory may cross into a different repository;
+    // downgrade any prior branch switch so it can only add protection.
+    if (directory !== state.cwd) state.certain = false;
     state.cwd = directory;
   };
   const switchTo = (target, succeeded) => {
@@ -258,7 +261,7 @@ export function walkCommands(command, cwd) {
   //               sees no change; later commands are treated as after `;`.
   //   `|`, `&`    a `cd` ran in a subshell and changes nothing. A branch
   //               switch still happened in the repository, uncertainly.
-  /** @type {{ directory?: string|null, target?: object|string } | null} */
+  /** @type {{ directory?: string|null, depth?: number, target?: object|string, cwd?: string|null } | null} */
   let pending = null;
   /** @type {typeof pending} */
   let deferred = null;
@@ -266,12 +269,14 @@ export function walkCommands(command, cwd) {
   const apply = (change, succeeded) => {
     if (!change) return;
     if ('directory' in change) move(change.directory);
-    else switchTo(change.target, succeeded);
+    else switchTo(change.target, succeeded && change.cwd === state.cwd);
   };
 
   for (const segment of splitSegments(command)) {
-    apply(deferred, false);
-    deferred = null;
+    if (deferred && segment.before !== '||') {
+      apply(deferred, false);
+      deferred = null;
+    }
     if (pending) {
       const isSwitch = 'target' in pending;
       if (segment.before === '&&') apply(pending, true);
@@ -302,22 +307,25 @@ export function walkCommands(command, cwd) {
       const target = list.slice(1).find((word) => word === '-' || !word.startsWith('-'));
       pending = {
         directory: target === undefined || target === '-' ? null : resolveDirectory(state.cwd, target),
+        depth: saved.length,
       };
     } else if (list[0] === 'popd') {
-      pending = { directory: null };
+      pending = { directory: null, depth: saved.length };
     } else {
       const git = parseGit(list);
       const switches = git && Object.hasOwn(CREATES_BRANCH, git.subcommand) && git.directories.length === 0;
       const target = switches ? switchTarget(git.subcommand, git.args) : null;
-      if (target) pending = { target };
+      if (target) pending = { target, cwd: state.cwd };
     }
 
-    // A `cd` inside a subshell ends with it.
-    if (closed > 0) {
-      if (pending && 'directory' in pending) pending = null;
-      if (deferred && 'directory' in deferred) deferred = null;
+    // A `cd` inside a subshell ends with it; outer deferred `cd`s stay intact.
+    for (let i = 0; i < closed && saved.length > 0; i += 1) {
+      const previousCwd = saved.pop();
+      if (previousCwd !== state.cwd) state.certain = false;
+      state.cwd = previousCwd;
     }
-    for (let i = 0; i < closed && saved.length > 0; i += 1) state.cwd = saved.pop();
+    if (pending && 'directory' in pending && pending.depth > saved.length) pending = null;
+    if (deferred && 'directory' in deferred && deferred.depth > saved.length) deferred = null;
   }
 
   return steps;

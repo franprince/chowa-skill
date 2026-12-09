@@ -278,4 +278,20 @@ test('decide reads a heredoc that source or . executes', () => {
   assert.equal(onMain('source /dev/stdin <<EOF\ngit push\nEOF'), true);
   assert.equal(onMain('. /dev/stdin <<EOF\ngit push\nEOF'), true);
   assert.equal(onMain('cat <<EOF\ngit push\nEOF'), false);
+  assert.equal(onMain('git add . && cat <<EOF > notes.md\ngit push origin main\nEOF'), false);
+});
+
+test('decide does not let a switch in another directory or chained || mask main', () => {
+  const branches = { '/work/main': 'main', '/work/topic': 'feat/x' };
+  const resolve = (directory) => branches[directory];
+
+  assert.equal(decide('git switch feat/y && cd /work/main && git push', resolve, '/work/topic').blocked, true);
+  assert.equal(decide('(cd /work/topic && git switch feat/y) && git push', resolve, '/work/main').blocked, true);
+  assert.equal(decide('cd /work/topic || echo fail || git push', resolve, '/work/main').blocked, true);
+});
+
+test('decide ignores # comments and does not let apostrophes inside them hide a push', () => {
+  const onTopic = (command) => decide(command, () => 'feat/x').blocked;
+  assert.equal(onTopic("# don't forget\ngit push origin main"), true);
+  assert.equal(onTopic('# git push origin main\necho ok'), false);
 });

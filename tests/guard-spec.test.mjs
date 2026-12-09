@@ -216,3 +216,8 @@ test('decide consults tracking only for a root spec path', () => {
   verdict('Bash', { command: 'cd specs/2026-08-07-feat && touch spec.md && npm test' }, isTracked);
   assert.deepEqual(asked, []);
 });
+
+test('decide ignores redirects inside # comments and catches writes after commented apostrophes', () => {
+  assert.equal(verdict('Bash', { command: 'echo ok # > spec.md' }, () => false), false);
+  assert.equal(verdict('Bash', { command: "# don't forget\ntouch spec.md" }, () => false), true);
+});

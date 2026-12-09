@@ -155,3 +155,17 @@ test('splitSegments records the operator that joins each command to the one befo
   assert.deepEqual(joins('a && b || c; d | e & f\ng'), [null, '&&', '||', ';', '|', '&', '\n']);
   assert.deepEqual(joins('a &&\n  b'), [null, '&&']);
 });
+
+test('lex skips # comments at word start without losing quotes or mid-word #', () => {
+  assert.deepEqual(values("# don't forget\ngit push"), ['\n', 'git', 'push']);
+  assert.deepEqual(values('echo ok # > spec.md'), ['echo', 'ok']);
+  assert.deepEqual(values('echo foo#bar "# keep"'), ['echo', 'foo#bar', '# keep']);
+});
+
+test('lex skips a heredoc body when . is only an argument on the line', () => {
+  assert.deepEqual(
+    values('git add . && cat <<EOF > notes.md\ngit push origin main\nEOF\nls'),
+    ['git', 'add', '.', '&&', 'cat', '<<', 'EOF', '>', 'notes.md', '\n', 'ls'],
+  );
+  assert.ok(values('true && . /dev/stdin <<EOF\ngit push\nEOF').includes('git'));
+});
