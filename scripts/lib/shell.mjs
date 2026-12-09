@@ -27,8 +27,11 @@ const TWO_CHAR_OPERATORS = new Set(['&&', '||', '>>', '<<', '&>', '>&']);
  * Interpreters that execute a heredoc body, and the builtins that read a
  * script from it (`source /dev/stdin <<EOF`). Everywhere else the body is
  * data, and reading it as commands blocks a note that merely mentions one.
+ * Builtins are only recognized in command position so a path argument like
+ * `git add .` on the same line does not disable heredoc skipping.
  */
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'source', '.']);
+const SHELL_BINARIES = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
+const SHELL_BUILTINS = new Set(['source', '.']);
 
 /** Operators that end one command and begin another. */
 const SEGMENT_OPERATORS = new Set(['&&', '||', ';', '|', '\n', '&']);
@@ -130,7 +133,12 @@ export function lex(command) {
     for (let index = tokens.length - 1; index >= 0; index -= 1) {
       const token = tokens[index];
       if (token.operator && token.value === '\n') return false;
-      if (!token.operator && SHELLS.has(token.value.split('/').pop())) return true;
+      if (token.operator) continue;
+      if (SHELL_BINARIES.has(token.value.split('/').pop())) return true;
+      if (SHELL_BUILTINS.has(token.value)) {
+        const previous = tokens[index - 1];
+        if (!previous || (previous.operator && SEGMENT_OPERATORS.has(previous.value))) return true;
+      }
     }
     return false;
   };
@@ -177,6 +185,11 @@ export function lex(command) {
     if (char === ' ' || char === '\t' || char === '\r') {
       flushWord(i);
       i += 1;
+      continue;
+    }
+
+    if (char === '#' && !started) {
+      while (i < command.length && command[i] !== '\n') i += 1;
       continue;
     }
 

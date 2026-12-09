@@ -103,3 +103,26 @@ test('resolveDirectory resolves in order and reports unknown as null', () => {
   assert.equal(resolveDirectory(null, 'sub'), null);
   assert.equal(resolveDirectory(null, '/srv/site', 'sub'), '/srv/site/sub');
 });
+
+test('walkCommands parses attached branch-creation flags', () => {
+  const last = (command) => walkCommands(command, '/work/app').at(-1);
+  assert.equal(last('git checkout -bmain && git push').branch, 'main');
+  assert.equal(last('git switch --create=feat/z && git push').branch, 'feat/z');
+  assert.equal(last('git switch --create=feat/z && git push').branchCertain, true);
+});
+
+test('walkCommands downgrades branch certainty across directory changes and keeps outer || cd across subshells', () => {
+  const afterMove = walkCommands('git switch topic && cd /other && git push', '/work/app').at(-1);
+  assert.equal(afterMove.cwd, '/other');
+  assert.equal(afterMove.branchCertain, false);
+
+  const afterSubshell = walkCommands('(cd /other && git switch topic) && git push', '/work/app').at(-1);
+  assert.equal(afterSubshell.cwd, '/work/app');
+  assert.equal(afterSubshell.branchCertain, false);
+
+  const chainedOr = walkCommands('cd /other || echo fail || pwd', '/work/app').at(-1);
+  assert.equal(chainedOr.cwd, '/work/app');
+
+  const outerDeferred = walkCommands('cd /other || (echo fail); pwd', '/work/app').at(-1);
+  assert.equal(outerDeferred.cwd, '/other');
+});
